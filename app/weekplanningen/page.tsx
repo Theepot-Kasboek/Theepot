@@ -319,8 +319,8 @@ async function tekenWeekplanning(doc: PdfDoc, item: ExportItem, metFotos: boolea
       }
 
       for (const type of typenVolgorde) {
-        const act = dagActiviteiten.find(a => a.type === type)
-        if (!act) continue
+        const acts = dagActiviteiten.filter(a => a.type === type)
+        if (acts.length === 0) continue
         const config = TYPE_CONFIG[type]
         if (y > 260) nieuwePagina()
         doc.setFontSize(9)
@@ -329,7 +329,9 @@ async function tekenWeekplanning(doc: PdfDoc, item: ExportItem, metFotos: boolea
         doc.setTextColor(...kleurRGB as [number, number, number])
         doc.text(config.label.toUpperCase(), marge, y)
         y += 5
-        y = await tekenActiviteitInhoud(doc, act, y, marge, breedte, metFotos, nieuwePagina, zwart)
+        for (const act of acts) {
+          y = await tekenActiviteitInhoud(doc, act, y, marge, breedte, metFotos, nieuwePagina, zwart)
+        }
       }
     }
     return
@@ -337,12 +339,13 @@ async function tekenWeekplanning(doc: PdfDoc, item: ExportItem, metFotos: boolea
 
   // Per activiteit type (weekweergave)
   const typen = activiteiten.reduce((acc, a) => {
-    if (!acc[a.type]) acc[a.type] = a
+    if (!acc[a.type]) acc[a.type] = []
+    acc[a.type].push(a)
     return acc
-  }, {} as Record<string, WeekActiviteit>)
+  }, {} as Record<string, WeekActiviteit[]>)
 
   for (const type of typenVolgorde) {
-    const act = typen[type]
+    const acts = typen[type] ?? []
     const config = TYPE_CONFIG[type]
 
     if (y > 240) nieuwePagina()
@@ -362,7 +365,7 @@ async function tekenWeekplanning(doc: PdfDoc, item: ExportItem, metFotos: boolea
     doc.text(config.label, marge + 4, y + 6.5)
     y += 14
 
-    if (!act) {
+    if (acts.length === 0) {
       doc.setTextColor(...grijs)
       doc.setFont('helvetica', 'italic')
       doc.setFontSize(9)
@@ -371,7 +374,9 @@ async function tekenWeekplanning(doc: PdfDoc, item: ExportItem, metFotos: boolea
       continue
     }
 
-    y = await tekenActiviteitInhoud(doc, act, y, marge, breedte, metFotos, nieuwePagina, zwart)
+    for (const act of acts) {
+      y = await tekenActiviteitInhoud(doc, act, y, marge, breedte, metFotos, nieuwePagina, zwart)
+    }
   }
 }
 
@@ -452,7 +457,7 @@ export default function WeekplanningenPage() {
   const [thema, setThema] = useState('')
   const [themaBewerken, setThemaBewerken] = useState(false)
   const [laden, setLaden] = useState(false)
-  const [actieveSlot, setActieveSlot] = useState<{ type: ActType; dag: number | null } | null>(null)
+  const [actieveSlot, setActieveSlot] = useState<{ type: ActType; dag: number | null; bewerken: WeekActiviteit | null } | null>(null)
   const [detailActiviteit, setDetailActiviteit] = useState<WeekActiviteit | null>(null)
   const [toast, setToast] = useState<{ bericht: string; type: 'success' | 'error' } | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
@@ -580,15 +585,14 @@ export default function WeekplanningenPage() {
   }
 
   // ── Activiteit opslaan ──────────────────────────────────────────────────────
-  async function slaActiviteitOp(type: ActType, naam: string, beschrijving: string, materialen: string[], activiteitId: string | null, afbeeldingUrl: string | null, dag: number | null) {
+  async function slaActiviteitOp(type: ActType, naam: string, beschrijving: string, materialen: string[], activiteitId: string | null, afbeeldingUrl: string | null, dag: number | null, bewerkenId: string | null) {
     const planningId = await zorgVoorPlanning()
     if (!planningId) return
 
-    const bestaand = activiteiten.find(a => a.type === type && a.dag === dag)
     const supabase = getSupabase()
 
-    if (bestaand) {
-      await supabase.from('week_activiteiten').update({ naam, beschrijving: beschrijving || null, materialen, activiteit_id: activiteitId, afbeelding_url: afbeeldingUrl }).eq('id', bestaand.id)
+    if (bewerkenId) {
+      await supabase.from('week_activiteiten').update({ naam, beschrijving: beschrijving || null, materialen, activiteit_id: activiteitId, afbeelding_url: afbeeldingUrl }).eq('id', bewerkenId)
     } else {
       await supabase.from('week_activiteiten').insert({ planning_id: planningId, type, naam, beschrijving: beschrijving || null, materialen, activiteit_id: activiteitId, afbeelding_url: afbeeldingUrl, dag })
     }
@@ -649,18 +653,19 @@ export default function WeekplanningenPage() {
 
   // ── SLOTS: knutsel kan worden vervangen door kook_bak ──────────────────────
   // Bepaalt de actieve slots (knutsel OF kook_bak, plus groepsspel) voor een dag
-  // (of voor de hele week als dag = null, de oude weekweergave)
+  // (of voor de hele week als dag = null, de oude weekweergave). Elk slot kan
+  // meerdere activiteiten bevatten.
   function bepaalSlots(dag: number | null) {
     const vanDag = activiteiten.filter(a => a.dag === dag)
-    const knutselAct = vanDag.find(a => a.type === 'knutsel') ?? null
-    const kookAct = vanDag.find(a => a.type === 'kook_bak') ?? null
-    const groepAct = vanDag.find(a => a.type === 'groepsspel') ?? null
-    const slot1Type: ActType = kookAct && !knutselAct ? 'kook_bak' : 'knutsel'
-    const slot1Act = knutselAct ?? kookAct ?? null
-    return { slot1Type, slot1Act, groepAct }
+    const knutselLijst = vanDag.filter(a => a.type === 'knutsel')
+    const kookLijst = vanDag.filter(a => a.type === 'kook_bak')
+    const groepLijst = vanDag.filter(a => a.type === 'groepsspel')
+    const slot1Type: ActType = knutselLijst.length === 0 && kookLijst.length > 0 ? 'kook_bak' : 'knutsel'
+    const slot1Lijst = slot1Type === 'kook_bak' ? kookLijst : knutselLijst
+    return { slot1Type, slot1Lijst, groepLijst }
   }
 
-  const { slot1Type, slot1Act, groepAct } = bepaalSlots(null)
+  const { slot1Type, slot1Lijst, groepLijst } = bepaalSlots(null)
 
   // ─── RENDER ─────────────────────────────────────────────────────────────────
 
@@ -797,26 +802,25 @@ export default function WeekplanningenPage() {
               <div className="grid-2col">
 
                 {/* Slot 1: Knutsel / Koken */}
-                <ActiviteitSlot
+                <ActiviteitCategorie
                   type={slot1Type}
-                  activiteit={slot1Act}
+                  activiteiten={slot1Lijst}
                   alternatiefType={slot1Type === 'knutsel' ? 'kook_bak' : 'knutsel'}
-                  onWijzigType={async (nieuwType) => {
-                    if (slot1Act) await verwijderActiviteit(slot1Act.id)
-                    setActieveSlot({ type: nieuwType, dag: null })
-                  }}
-                  onBekijk={() => slot1Act && setDetailActiviteit(slot1Act)}
-                  onBewerk={() => setActieveSlot({ type: slot1Type, dag: null })}
-                  onVerwijder={() => slot1Act && verwijderActiviteit(slot1Act.id)}
+                  onWijzigType={(nieuwType) => setActieveSlot({ type: nieuwType, dag: null, bewerken: null })}
+                  onBekijk={act => setDetailActiviteit(act)}
+                  onBewerk={act => setActieveSlot({ type: act.type, dag: null, bewerken: act })}
+                  onVerwijder={act => verwijderActiviteit(act.id)}
+                  onToevoegen={() => setActieveSlot({ type: slot1Type, dag: null, bewerken: null })}
                 />
 
                 {/* Slot 2: Groepsspel */}
-                <ActiviteitSlot
+                <ActiviteitCategorie
                   type="groepsspel"
-                  activiteit={groepAct ?? null}
-                  onBekijk={() => groepAct && setDetailActiviteit(groepAct)}
-                  onBewerk={() => setActieveSlot({ type: 'groepsspel', dag: null })}
-                  onVerwijder={() => groepAct && verwijderActiviteit(groepAct.id)}
+                  activiteiten={groepLijst}
+                  onBekijk={act => setDetailActiviteit(act)}
+                  onBewerk={act => setActieveSlot({ type: 'groepsspel', dag: null, bewerken: act })}
+                  onVerwijder={act => verwijderActiviteit(act.id)}
+                  onToevoegen={() => setActieveSlot({ type: 'groepsspel', dag: null, bewerken: null })}
                 />
               </div>
             ) : (
@@ -830,27 +834,26 @@ export default function WeekplanningenPage() {
                         <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{fmtDag(huidigWeekStart, dagIndex)}</div>
                       </div>
 
-                      <ActiviteitSlot
+                      <ActiviteitCategorie
                         type={dagSlots.slot1Type}
-                        activiteit={dagSlots.slot1Act}
+                        activiteiten={dagSlots.slot1Lijst}
                         compact
                         alternatiefType={dagSlots.slot1Type === 'knutsel' ? 'kook_bak' : 'knutsel'}
-                        onWijzigType={async (nieuwType) => {
-                          if (dagSlots.slot1Act) await verwijderActiviteit(dagSlots.slot1Act.id)
-                          setActieveSlot({ type: nieuwType, dag: dagIndex })
-                        }}
-                        onBekijk={() => dagSlots.slot1Act && setDetailActiviteit(dagSlots.slot1Act)}
-                        onBewerk={() => setActieveSlot({ type: dagSlots.slot1Type, dag: dagIndex })}
-                        onVerwijder={() => dagSlots.slot1Act && verwijderActiviteit(dagSlots.slot1Act.id)}
+                        onWijzigType={(nieuwType) => setActieveSlot({ type: nieuwType, dag: dagIndex, bewerken: null })}
+                        onBekijk={act => setDetailActiviteit(act)}
+                        onBewerk={act => setActieveSlot({ type: act.type, dag: dagIndex, bewerken: act })}
+                        onVerwijder={act => verwijderActiviteit(act.id)}
+                        onToevoegen={() => setActieveSlot({ type: dagSlots.slot1Type, dag: dagIndex, bewerken: null })}
                       />
 
-                      <ActiviteitSlot
+                      <ActiviteitCategorie
                         type="groepsspel"
-                        activiteit={dagSlots.groepAct}
+                        activiteiten={dagSlots.groepLijst}
                         compact
-                        onBekijk={() => dagSlots.groepAct && setDetailActiviteit(dagSlots.groepAct)}
-                        onBewerk={() => setActieveSlot({ type: 'groepsspel', dag: dagIndex })}
-                        onVerwijder={() => dagSlots.groepAct && verwijderActiviteit(dagSlots.groepAct.id)}
+                        onBekijk={act => setDetailActiviteit(act)}
+                        onBewerk={act => setActieveSlot({ type: 'groepsspel', dag: dagIndex, bewerken: act })}
+                        onVerwijder={act => verwijderActiviteit(act.id)}
+                        onToevoegen={() => setActieveSlot({ type: 'groepsspel', dag: dagIndex, bewerken: null })}
                       />
                     </div>
                   )
@@ -866,7 +869,7 @@ export default function WeekplanningenPage() {
         <ActiviteitModal
           type={actieveSlot.type}
           dag={actieveSlot.dag}
-          bestaand={activiteiten.find(a => a.type === actieveSlot.type && a.dag === actieveSlot.dag) ?? null}
+          bestaand={actieveSlot.bewerken}
           onSave={slaActiviteitOp}
           onClose={() => setActieveSlot(null)}
         />
@@ -924,18 +927,21 @@ export default function WeekplanningenPage() {
 
 // ─── Activiteit Slot Card ─────────────────────────────────────────────────────
 
-function ActiviteitSlot({ type, activiteit, alternatiefType, onWijzigType, onBekijk, onBewerk, onVerwijder, compact }: {
+function ActiviteitCategorie({ type, activiteiten, alternatiefType, onWijzigType, onBekijk, onBewerk, onVerwijder, onToevoegen, compact }: {
   type: ActType
-  activiteit: WeekActiviteit | null
+  activiteiten: WeekActiviteit[]
   alternatiefType?: ActType
   onWijzigType?: (nieuwType: ActType) => void
-  onBekijk?: () => void
-  onBewerk: () => void
-  onVerwijder: () => void
+  onBekijk: (activiteit: WeekActiviteit) => void
+  onBewerk: (activiteit: WeekActiviteit) => void
+  onVerwijder: (activiteit: WeekActiviteit) => void
+  onToevoegen: () => void
   compact?: boolean
 }) {
   const config = TYPE_CONFIG[type]
   const altConfig = alternatiefType ? TYPE_CONFIG[alternatiefType] : null
+  const leeg = activiteiten.length === 0
+
   return (
     <div className="card" style={{ overflow: 'hidden' }}>
       {/* Gekleurde bovenbalk */}
@@ -947,13 +953,13 @@ function ActiviteitSlot({ type, activiteit, alternatiefType, onWijzigType, onBek
             {compact ? (type === 'groepsspel' ? <Users size={13} /> : type === 'kook_bak' ? <span style={{ fontSize: 13 }}>🍳</span> : <Scissors size={13} />) : config.icon}
           </div>
           <div>
-            <div className="card-title" style={compact ? { fontSize: 12 } : undefined}>{config.label}</div>
+            <div className="card-title" style={compact ? { fontSize: 12 } : undefined}>{config.label}{activiteiten.length > 0 ? ` (${activiteiten.length})` : ''}</div>
             {!compact && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{config.beschrijving}</div>}
           </div>
         </div>
 
-        {/* Wissel knop voor slot 1 */}
-        {altConfig && onWijzigType && (
+        {/* Wissel knop — alleen zolang deze categorie nog leeg is */}
+        {leeg && altConfig && onWijzigType && (
           <button
             className="btn btn-sm"
             style={{ fontSize: compact ? 10 : 11, padding: compact ? '2px 6px' : '3px 10px' }}
@@ -966,7 +972,7 @@ function ActiviteitSlot({ type, activiteit, alternatiefType, onWijzigType, onBek
       </div>
 
       <div className="card-body" style={compact ? { padding: 10 } : undefined}>
-        {!activiteit ? (
+        {leeg ? (
           /* Leeg slot */
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: compact ? '10px 0' : '24px 0', gap: compact ? 6 : 10 }}>
             {!compact && <div style={{ fontSize: 32, opacity: 0.3 }}>{type === 'groepsspel' ? '🎮' : type === 'kook_bak' ? '🍳' : '✂️'}</div>}
@@ -975,41 +981,48 @@ function ActiviteitSlot({ type, activiteit, alternatiefType, onWijzigType, onBek
                 Nog geen {config.label.toLowerCase()} gepland
               </p>
             )}
-            <button className="btn btn-primary btn-sm" style={compact ? { fontSize: 11, padding: '4px 8px' } : undefined} onClick={onBewerk}>
+            <button className="btn btn-primary btn-sm" style={compact ? { fontSize: 11, padding: '4px 8px' } : undefined} onClick={onToevoegen}>
               <Plus size={compact ? 11 : 13} /> {compact ? 'Toevoegen' : `${config.label} toevoegen`}
             </button>
           </div>
         ) : (
-          /* Gevuld slot */
-          <div>
-            {!compact && activiteit.afbeelding_url && (
-              <div style={{ margin: '-2px -2px 10px', borderRadius: '8px 8px 0 0', overflow: 'hidden' }}>
-                <img src={activiteit.afbeelding_url} alt={activiteit.naam} style={{ width: '100%', height: 'auto', display: 'block' }} onError={e => { (e.target as HTMLImageElement).parentElement!.style.display = 'none' }} />
-              </div>
-            )}
-            <div style={{ fontFamily: 'Sora, sans-serif', fontSize: compact ? 13 : 15, fontWeight: 700, marginBottom: compact ? 4 : 6 }}>
-              {activiteit.naam}
-            </div>
-            {!compact && activiteit.beschrijving && (
-              <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                {activiteit.beschrijving}
-              </p>
-            )}
-            {!compact && activiteit.materialen.length > 0 && (
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>Benodigdheden</div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {activiteit.materialen.map((m, i) => (
-                    <span key={i} style={{ padding: '2px 9px', borderRadius: 20, background: config.bg, color: config.kleur, fontSize: 11, fontWeight: 500 }}>{m}</span>
-                  ))}
+          /* Gevulde lijst */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? 8 : 12 }}>
+            {activiteiten.map((activiteit, i) => (
+              <div key={activiteit.id} style={i < activiteiten.length - 1 ? { paddingBottom: compact ? 8 : 12, borderBottom: '1px solid var(--border)' } : undefined}>
+                {!compact && activiteit.afbeelding_url && (
+                  <div style={{ margin: '0 0 8px', borderRadius: 8, overflow: 'hidden' }}>
+                    <img src={activiteit.afbeelding_url} alt={activiteit.naam} style={{ width: '100%', height: 'auto', display: 'block' }} onError={e => { (e.target as HTMLImageElement).parentElement!.style.display = 'none' }} />
+                  </div>
+                )}
+                <div style={{ fontFamily: 'Sora, sans-serif', fontSize: compact ? 13 : 15, fontWeight: 700, marginBottom: compact ? 4 : 6 }}>
+                  {activiteit.naam}
+                </div>
+                {!compact && activiteit.beschrijving && (
+                  <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                    {activiteit.beschrijving}
+                  </p>
+                )}
+                {!compact && activiteit.materialen.length > 0 && (
+                  <div style={{ marginBottom: 10 }}>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>Benodigdheden</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                      {activiteit.materialen.map((m, j) => (
+                        <span key={j} style={{ padding: '2px 9px', borderRadius: 20, background: config.bg, color: config.kleur, fontSize: 11, fontWeight: 500 }}>{m}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: compact ? 4 : 8, flexWrap: 'wrap' }}>
+                  <button className="btn btn-sm" style={compact ? { fontSize: 10, padding: '2px 6px' } : undefined} onClick={() => onBekijk(activiteit)}>👁{!compact && ' Bekijken'}</button>
+                  <button className="btn btn-sm" style={compact ? { fontSize: 10, padding: '2px 6px' } : undefined} onClick={() => onBewerk(activiteit)}><Pencil size={compact ? 10 : 12} />{!compact && ' Bewerken'}</button>
+                  <button className="btn btn-sm" style={{ color: '#DC2626', borderColor: '#FECACA', marginLeft: 'auto', ...(compact ? { fontSize: 10, padding: '2px 6px' } : {}) }} onClick={() => onVerwijder(activiteit)}><Trash2 size={compact ? 10 : 12} />{!compact && ' Verwijderen'}</button>
                 </div>
               </div>
-            )}
-            <div style={{ display: 'flex', gap: compact ? 4 : 8, paddingTop: compact ? 6 : 8, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
-              {onBekijk && <button className="btn btn-sm" style={compact ? { fontSize: 10, padding: '2px 6px' } : undefined} onClick={onBekijk}>👁{!compact && ' Bekijken'}</button>}
-              <button className="btn btn-sm" style={compact ? { fontSize: 10, padding: '2px 6px' } : undefined} onClick={onBewerk}><Pencil size={compact ? 10 : 12} />{!compact && ' Bewerken'}</button>
-              <button className="btn btn-sm" style={{ color: '#DC2626', borderColor: '#FECACA', marginLeft: 'auto', ...(compact ? { fontSize: 10, padding: '2px 6px' } : {}) }} onClick={onVerwijder}><Trash2 size={compact ? 10 : 12} />{!compact && ' Verwijderen'}</button>
-            </div>
+            ))}
+            <button className="btn btn-sm" style={compact ? { fontSize: 10, padding: '4px 8px' } : undefined} onClick={onToevoegen}>
+              <Plus size={compact ? 10 : 12} /> Nog een {config.label.toLowerCase()} toevoegen
+            </button>
           </div>
         )}
       </div>
@@ -1023,7 +1036,7 @@ function ActiviteitModal({ type, dag, bestaand, onSave, onClose }: {
   type: ActType
   dag: number | null
   bestaand: WeekActiviteit | null
-  onSave: (type: ActType, naam: string, beschrijving: string, materialen: string[], activiteitId: string | null, afbeeldingUrl: string | null, dag: number | null) => void
+  onSave: (type: ActType, naam: string, beschrijving: string, materialen: string[], activiteitId: string | null, afbeeldingUrl: string | null, dag: number | null, bewerkenId: string | null) => void
   onClose: () => void
 }) {
   const config = TYPE_CONFIG[type]
@@ -1093,7 +1106,7 @@ function ActiviteitModal({ type, dag, bestaand, onSave, onClose }: {
   function handleSave() {
     if (!naam.trim()) return
     const materialen = materialenRaw.split(',').map(s => s.trim()).filter(Boolean)
-    onSave(type, naam.trim(), beschrijving.trim(), materialen, activiteitId, afbeeldingUrl, dag)
+    onSave(type, naam.trim(), beschrijving.trim(), materialen, activiteitId, afbeeldingUrl, dag, bestaand?.id ?? null)
   }
 
   return (

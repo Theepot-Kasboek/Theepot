@@ -601,7 +601,7 @@ function huidigeDagIndex(): number {
 function WeekplanningWidget({ profielId, isSuperadmin, profiel }: { profielId: string; isSuperadmin: boolean; profiel: { rol?: string } | null }) {
   const [locaties, setLocaties] = useState<string[]>([])
   const [actieveLocatie, setActieveLocatie] = useState('')
-  const [planningen, setPlanningen] = useState<{ id: string; groepNaam: string | null; thema: string | null; acts: Record<string, string> }[]>([])
+  const [planningen, setPlanningen] = useState<{ id: string; groepNaam: string | null; thema: string | null; acts: Record<string, string[]> }[]>([])
   const [weergave, setWeergave] = useState<'week' | 'dag'>('week')
   const [laden, setLaden] = useState(true)
   const maandag = startVanWeek(new Date())
@@ -638,7 +638,7 @@ function WeekplanningWidget({ profielId, isSuperadmin, profiel }: { profielId: s
     setWeergave(huidigeWeergave)
 
     // Per groep kan er een eigen planning zijn (bijv. 4+ en 8+), plus de algemene planning
-    const { data: planningData } = await supabase.from('week_planningen').select('id,thema,groep_id').eq('locatie_naam', locatie).eq('week_start', weekStart).eq('gepubliceerd', true)
+    const { data: planningData } = await supabase.from('week_planningen').select('id,thema,groep_id').eq('locatie_naam', locatie).eq('week_start', weekStart)
     if (!planningData || planningData.length === 0) { setPlanningen([]); setLaden(false); return }
 
     const groepIds = Array.from(new Set(planningData.map((p: { groep_id: string | null }) => p.groep_id).filter(Boolean) as string[]))
@@ -650,12 +650,12 @@ function WeekplanningWidget({ profielId, isSuperadmin, profiel }: { profielId: s
 
     const { data: acts } = await supabase.from('week_activiteiten').select('planning_id,naam,type,dag').in('planning_id', planningData.map((p: { id: string }) => p.id))
     setPlanningen(planningData.map((p: { id: string; thema: string | null; groep_id: string | null }) => {
-      const actMap: Record<string, string> = {}
+      const actMap: Record<string, string[]> = {}
       const vanPlanning = (acts ?? []).filter((a: { planning_id: string }) => a.planning_id === p.id)
       const relevant = huidigeWeergave === 'dag'
         ? vanPlanning.filter((a: { dag: number | null }) => a.dag === vandaagDagIndex)
         : vanPlanning.filter((a: { dag: number | null }) => a.dag === null)
-      for (const a of relevant) actMap[a.type] = a.naam
+      for (const a of relevant) (actMap[a.type] ??= []).push(a.naam)
       return { id: p.id, groepNaam: p.groep_id ? groepNamen[p.groep_id] ?? null : null, thema: p.thema, acts: actMap }
     }))
     setLaden(false)
@@ -696,20 +696,24 @@ function WeekplanningWidget({ profielId, isSuperadmin, profiel }: { profielId: s
       <div style={{ padding: '12px 14px' }}>
         {laden ? <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Laden...</div>
           : weergave === 'dag' && isWeekend ? <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Geen activiteiten in het weekend.</div>
-          : planningen.length === 0 ? <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Geen gepubliceerde planning voor deze week.</div>
+          : planningen.length === 0 ? <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Geen planning voor deze week.</div>
           : planningen.map(planning => (
             <div key={planning.id} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: planningen.length > 1 ? 14 : 0 }}>
               {planning.groepNaam && <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--primary-text)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{planning.groepNaam}</div>}
               {planning.thema && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>Thema: <strong style={{ color: 'var(--text)' }}>{planning.thema}</strong></div>}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
                 {SLOTS.map(s => {
-                  const naam = planning.acts[s.key]
+                  const namen = planning.acts[s.key] ?? []
                   return (
                     <div key={s.key} style={{ padding: '10px 12px', borderRadius: 10, background: s.bg, borderLeft: `3px solid ${s.kleur}` }}>
                       <div style={{ fontSize: 10, fontWeight: 700, color: s.kleur, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 4 }}>{s.label}</div>
-                      <div style={{ fontSize: 13, fontWeight: naam ? 700 : 400, color: naam ? '#1a1a1a' : '#888', fontStyle: naam ? 'normal' : 'italic', fontFamily: naam ? 'Sora, sans-serif' : 'inherit' }}>
-                        {naam ?? 'Niet ingevuld'}
-                      </div>
+                      {namen.length === 0 ? (
+                        <div style={{ fontSize: 13, color: '#888', fontStyle: 'italic' }}>Niet ingevuld</div>
+                      ) : (
+                        namen.map((naam, i) => (
+                          <div key={i} style={{ fontSize: 13, fontWeight: 700, color: '#1a1a1a', fontFamily: 'Sora, sans-serif' }}>{naam}</div>
+                        ))
+                      )}
                     </div>
                   )
                 })}

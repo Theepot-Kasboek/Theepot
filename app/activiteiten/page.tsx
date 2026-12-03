@@ -380,11 +380,22 @@ function ActiviteitenPage() {
     let matchLeeftijd = geselecteerdeLeeftijden.length === 0
     if (!matchLeeftijd) {
       const l = (typeof a.leeftijd === 'string' ? a.leeftijd : '').toLowerCase()
+      const getallen = l.match(/\d+/g)?.map(Number) ?? []
+      const minLeeftijd = getallen.length ? Math.min(...getallen) : null
+      const maxLeeftijd = getallen.length ? Math.max(...getallen) : null
+      const overlapt = (ondergrens: number, bovengrens: number) =>
+        minLeeftijd !== null && maxLeeftijd !== null && minLeeftijd <= bovengrens && maxLeeftijd >= ondergrens
+
+      if (geselecteerdeLeeftijden.includes('leeftijd_babys')) {
+        matchLeeftijd = matchLeeftijd || overlapt(0, 2) || l.includes('baby') || l.includes('dreumes')
+      }
+      if (geselecteerdeLeeftijden.includes('leeftijd_peuters')) {
+        matchLeeftijd = matchLeeftijd || overlapt(2, 4) || l.includes('peuter')
+      }
       if (geselecteerdeLeeftijden.includes('leeftijd_jong')) {
-        matchLeeftijd = matchLeeftijd || l.includes('4') || l.includes('5') || l.includes('6') || l.includes('7') || l.includes('jong') || l.includes('klein')
+        matchLeeftijd = matchLeeftijd || overlapt(4, 7) || l.includes('jong') || l.includes('klein')
       }
       if (geselecteerdeLeeftijden.includes('leeftijd_oud')) {
-        const getallen = l.match(/\d+/g)?.map(Number) ?? []
         matchLeeftijd = matchLeeftijd || getallen.some(n => n >= 8) || l.includes('oud') || l.includes('groot')
       }
     }
@@ -561,6 +572,8 @@ function ActiviteitenPage() {
               Alle
             </button>
             {[
+              { key: 'leeftijd_babys', label: '🍼 0–2 jaar' },
+              { key: 'leeftijd_peuters', label: '🧸 2–4 jaar' },
               { key: 'leeftijd_jong', label: '👶 4–7 jaar' },
               { key: 'leeftijd_oud', label: '🧒 8+ jaar' },
             ].map(f => {
