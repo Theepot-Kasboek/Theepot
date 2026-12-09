@@ -192,12 +192,68 @@ export default function VakantieplanningenPage() {
     setToast({ bericht: 'Planning verwijderd.', type: 'success' })
   }
 
+  // Voegt de activiteiten van een planning toe aan het centrale activiteitenbeheer.
+  // Activiteiten die al gekoppeld zijn (activiteit_id) of op naam al bestaan, worden overgeslagen.
+  const voegActiviteitenToeAanBeheer = useCallback(async (planningId: string) => {
+    const supabase = getSupabase()
+    const { data: wkData } = await supabase.from('vakantie_weken').select('id').eq('planning_id', planningId)
+    const weekIds = (wkData ?? []).map(w => w.id)
+    if (weekIds.length === 0) return { toegevoegd: 0, overgeslagen: 0 }
+
+    const { data: vakActsData } = await supabase.from('vakantie_activiteiten').select('*').in('week_id', weekIds)
+    const vakActs = (vakActsData ?? []) as VakantieActiviteit[]
+
+    const { data: bibData } = await supabase.from('activiteiten').select('id, naam')
+    const bestaandeNamen = new Set((bibData ?? []).map(b => b.naam.trim().toLowerCase()))
+
+    const nieuw = vakActs.filter(a => !a.activiteit_id && !bestaandeNamen.has(a.naam.trim().toLowerCase()))
+    const overgeslagen = vakActs.length - nieuw.length
+
+    let toegevoegd = 0
+    for (const a of nieuw) {
+      const { data: ingevoegd, error } = await supabase.from('activiteiten').insert({
+        naam: a.naam,
+        beschrijving: a.beschrijving ?? '',
+        categorie: a.categorie,
+        thema: [],
+        leeftijd: '4-12 jaar',
+        tijdsduur: 30,
+        groepsgrootte: '2-15 kinderen',
+        materialen: a.benodigdheden ?? [],
+        stappen: [],
+        materiaal_aanwezig: (a.benodigdheden ?? []).length > 0,
+        ai_gegenereerd: false,
+        afbeelding_pad: a.afbeelding_pad ?? null,
+      }).select().single()
+      if (!error && ingevoegd) {
+        await supabase.from('vakantie_activiteiten').update({ activiteit_id: ingevoegd.id }).eq('id', a.id)
+        toegevoegd++
+      }
+    }
+
+    await haalBibliotheekOp()
+    if (actievePlanning?.id === planningId) await haalActiviteitenOp(planningId)
+
+    return { toegevoegd, overgeslagen }
+  }, [actievePlanning, haalBibliotheekOp, haalActiviteitenOp])
+
   async function togglePubliceer(planning: Planning) {
-    await getSupabase().from('vakantie_planningen').update({ gepubliceerd: !planning.gepubliceerd }).eq('id', planning.id)
-    setToast({ bericht: planning.gepubliceerd ? 'Planning verborgen.' : 'Planning gepubliceerd!', type: 'success' })
+    const wordtGepubliceerd = !planning.gepubliceerd
+    await getSupabase().from('vakantie_planningen').update({ gepubliceerd: wordtGepubliceerd }).eq('id', planning.id)
+    setToast({ bericht: wordtGepubliceerd ? 'Planning gepubliceerd!' : 'Planning verborgen.', type: 'success' })
     await haalPlanningenOp()
     if (actievePlanning?.id === planning.id) {
-      setActievePlanning({ ...actievePlanning, gepubliceerd: !planning.gepubliceerd })
+      setActievePlanning({ ...actievePlanning, gepubliceerd: wordtGepubliceerd })
+    }
+
+    if (wordtGepubliceerd && confirm('Wil je de activiteiten van deze planning ook toevoegen aan activiteitenbeheer?')) {
+      const { toegevoegd, overgeslagen } = await voegActiviteitenToeAanBeheer(planning.id)
+      setToast({
+        bericht: toegevoegd > 0
+          ? `${toegevoegd} activiteit(en) toegevoegd aan activiteitenbeheer${overgeslagen > 0 ? ` (${overgeslagen} stonden er al in)` : ''}.`
+          : 'Alle activiteiten stonden al in activiteitenbeheer.',
+        type: 'success'
+      })
     }
   }
 
@@ -690,6 +746,7 @@ export default function VakantieplanningenPage() {
           vakanties={vakanties}
           onVakantieToevoegen={voegVakantieTypeToe}
           planning={actievePlanning}
+          onToevoegenAanBeheer={() => voegActiviteitenToeAanBeheer(actievePlanning.id)}
           onSave={async (nieuwThema, nieuweVakantie, startNoord, eindNoord, subthemaModus) => {
             await getSupabase().from('vakantie_planningen').update({ thema: nieuwThema, vakantie: nieuweVakantie, start_datum_noord: startNoord, eind_datum_noord: eindNoord, subthema_modus: subthemaModus }).eq('id', actievePlanning.id)
             setActievePlanning({ ...actievePlanning, thema: nieuwThema, vakantie: nieuweVakantie, start_datum_noord: startNoord, eind_datum_noord: eindNoord, subthema_modus: subthemaModus })
@@ -1859,12 +1916,13 @@ function JsonDagImportModal({ dag, onImport, onClose }: { dag: Dag; onImport: (j
 
 // ─── Thema Bewerken Modal ─────────────────────────────────────────────────────
 
-function InstellingenModal({ planning, onSave, onClose, vakanties, onVakantieToevoegen }: {
+function InstellingenModal({ planning, onSave, onClose, vakanties, onVakantieToevoegen, onToevoegenAanBeheer }: {
   planning: Planning
   onSave: (thema: string, vakantie: string, startNoord: string | null, eindNoord: string | null, subthemaModus: SubthemaModus) => void
   onClose: () => void
   vakanties: string[]
   onVakantieToevoegen: (naam: string) => void
+  onToevoegenAanBeheer: () => Promise<{ toegevoegd: number; overgeslagen: number }>
 }) {
   const [thema, setThema] = useState(planning.thema)
   const [vakantie, setVakantie] = useState(planning.vakantie)
@@ -1873,6 +1931,20 @@ function InstellingenModal({ planning, onSave, onClose, vakanties, onVakantieToe
   const [nieuwVakantieNaam, setNieuwVakantieNaam] = useState('')
   const [toonNieuw, setToonNieuw] = useState(false)
   const [subthemaModus, setSubthemaModus] = useState<SubthemaModus>(planning.subthema_modus ?? 'week')
+  const [beheerBusy, setBeheerBusy] = useState(false)
+  const [beheerResultaat, setBeheerResultaat] = useState<string | null>(null)
+
+  async function klikToevoegenAanBeheer() {
+    setBeheerBusy(true)
+    setBeheerResultaat(null)
+    const { toegevoegd, overgeslagen } = await onToevoegenAanBeheer()
+    setBeheerResultaat(
+      toegevoegd > 0
+        ? `${toegevoegd} activiteit(en) toegevoegd${overgeslagen > 0 ? ` (${overgeslagen} stonden er al in)` : ''}.`
+        : 'Alle activiteiten stonden al in activiteitenbeheer.'
+    )
+    setBeheerBusy(false)
+  }
 
   return (
     <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
@@ -1974,6 +2046,20 @@ function InstellingenModal({ planning, onSave, onClose, vakanties, onVakantieToe
               <div><label className="form-label">Einddatum Noord</label><input type="date" className="form-input" value={eindNoord} onChange={e => setEindNoord(e.target.value)} /></div>
             </div>
             {startNoord && <div style={{ fontSize: 11, color: 'var(--primary-text)', background: 'var(--primary-xlight)', padding: '6px 10px', borderRadius: 7 }}>✓ Regio-wisselaar wordt zichtbaar in de planning</div>}
+          </div>
+
+          {/* Sectie 4: Activiteitenbeheer */}
+          <div style={{ background: 'var(--bg)', border: '1px solid var(--border-dark)', borderRadius: 10, padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              📚 Activiteitenbeheer
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Voeg de activiteiten uit deze planning toe aan het centrale activiteitenbeheer. Activiteiten die er al in staan worden automatisch overgeslagen.
+            </div>
+            <button className="btn btn-sm" style={{ alignSelf: 'flex-start' }} disabled={beheerBusy} onClick={klikToevoegenAanBeheer}>
+              <BookOpen size={13} /> {beheerBusy ? 'Bezig...' : 'Toevoegen aan activiteitenbeheer'}
+            </button>
+            {beheerResultaat && <div style={{ fontSize: 11, color: 'var(--primary-text)', background: 'var(--primary-xlight)', padding: '6px 10px', borderRadius: 7 }}>✓ {beheerResultaat}</div>}
           </div>
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
